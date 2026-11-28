@@ -12,12 +12,13 @@ DEBUG=true
 # START HELPER FUNCTIONS
 
 usage() {
-    echo "Usage: $0 --backup-location='<path>' --plan-name='<plan_name>' [--username=<new_username>] [--php-versions=<8.3,7.4,...>] [--dry-run] [--reseller=<reseller>]"
+    echo "Usage: $0 --backup-location='<path>' --plan-name='<plan_name>' [--username=<new_username>] [--php-versions=<8.3,7.4,...>] [--sql=<mariadb|mysql>] [--dry-run] [--reseller=<reseller>]"
     echo
     echo "Example: $0 --backup-location='/home/user.admin.bob.tar.zst' --plan-name='Standard plan' --php-versions=8.3,7.4"
     echo
     echo "  --username=      import under another username, needed when the DirectAdmin one isn't allowed in OpenPanel (like admin)"
     echo "  --php-versions=  the old server's PHP versions in DirectAdmin's order (php1_release,php2_release,...), the backup only says which one a domain used"
+    echo "  --sql=           the account's database server, passed to opencli user-add (OpenPanel's default when left out)"
     exit 1
 }
 
@@ -89,6 +90,7 @@ define_data_and_log(){
 			--reseller=*)        reseller=$(strip_quotes "${arg#*=}") ;;
 	        --username=*)        new_username=$(strip_quotes "${arg#*=}") ;;
 	        --php-versions=*)    php_versions=$(strip_quotes "${arg#*=}") ;;
+	        --sql=mysql|--sql=mariadb) sql_type="${arg#*=}" ;;
 	        --dry-run)           DRY_RUN=true ;;
 	        *)                   usage ;;
 	    esac
@@ -436,7 +438,7 @@ create_new_user() {
 	    log "Creating openpanel user and configuring services.."
 	fi
 
-	create_user_command=$(opencli user-add "$username" generate "$da_email" "$plan_name" $reseller_arg --no-sentinel 2>&1)
+	create_user_command=$(opencli user-add "$username" generate "$da_email" "$plan_name" $reseller_arg ${sql_type:+--sql=$sql_type} --no-sentinel 2>&1)
 	local user_add_status=$?
 
     # user-add prints the generated password, which shouldn't end up in the import log
@@ -765,6 +767,31 @@ restore_mysql() {
 		return
 	fi
 
+	# DirectAdmin's database password hashes need mysql_native_password, which MySQL removed in 9.0 and 8.4 only loads when asked,
+	# so a MySQL account that hasn't started its database yet gets 8.4 with the plugin on
+	local grants_type="$mysql_type"
+	if [ "$mysql_type" = "mysql" ]; then
+		local mysql_version
+		mysql_version=$(grep -m1 '^MYSQL_VERSION=' "/home/$username/.env" | cut -d= -f2 | tr -d '"')
+		if [[ ! "$mysql_version" =~ ^8\.(0|4)(\.|$) ]]; then
+			if CONTAINER_HOST=unix:///hostfs/run/user/$(id -u $username)/podman/podman.sock podman container exists mysql 2>/dev/null; then
+				log "WARNING: this account already runs MySQL $mysql_version, which can't use the DirectAdmin password hashes; the database users get random passwords"
+				grants_type="mysql-nohash"
+			else
+				log "Using MySQL 8.4 instead of $mysql_version for this account, so the DirectAdmin database passwords keep working (MySQL 9.0 and newer can't read their hashes)"
+				sed -i 's/^MYSQL_VERSION=.*/MYSQL_VERSION="8.4"/' "/home/$username/.env"
+				mysql_version="8.4"
+			fi
+		fi
+		if [[ "$mysql_version" =~ ^8\.4 ]] && ! grep -q '^mysql-native-password' "/home/$username/custom.cnf" 2>/dev/null; then
+			if grep -q '^\[mysqld\]' "/home/$username/custom.cnf" 2>/dev/null; then
+				sed -i '/^\[mysqld\]/a mysql-native-password=ON' "/home/$username/custom.cnf"
+			else
+				printf '[mysqld]\nmysql-native-password=ON\n' >> "/home/$username/custom.cnf"
+			fi
+		fi
+	fi
+
 	log "Initializing $mysql_type service for user"
 	cd "/home/$username/" && CONTAINER_HOST=unix:///hostfs/run/user/$(id -u $username)/podman/podman.sock podman-compose up -d "$mysql_type" >/dev/null 2>&1
 
@@ -805,7 +832,7 @@ restore_mysql() {
 	log "Importing database users and grants"
 	local grants_sql="$real_backup_files_path/da_grants.TEMPORARY.sql"
 	local grants_output
-	if grants_output=$(python3 -I "$script_dir/mysql/da_grants.py" "$da_conf_dir" "$grants_sql" 2>&1); then
+	if grants_output=$(python3 -I "$script_dir/mysql/da_grants.py" "$da_conf_dir" "$grants_sql" "$grants_type" 2>&1); then
 		log "Found $grants_output"
 		grep '^-- ' "$grants_sql" | sed 's/^-- /WARNING: /' | while IFS= read -r line; do log "$line"; done
 		if mysql --defaults-file="$mysql_cnf" --socket="$mysql_socket" < "$grants_sql" 2>>"$LOG_FILE"; then
@@ -1016,7 +1043,21 @@ import_email_accounts_and_data() {
 	postfix_file="/usr/local/mail/openmail/docker-data/dms/config/postfix-accounts.cf"
 	mailserver_dir="/usr/local/mail/openmail/docker-data/dms/config/"
 	if [ ! -d "$mailserver_dir" ]; then
-		log "WARNING: Skipping email imports due to mailserver not configured."
+		# keep the messages with the account, so they aren't lost with the extracted backup
+		local kept="/home/$username/docker-data/volumes/${username}_html_data/_data/directadmin-mail"
+		if [ -n "$(find "$real_backup_files_path/imap" -type f \( -path '*/cur/*' -o -path '*/new/*' \) 2>/dev/null | head -1)" ]; then
+			rsync -a --exclude='dovecot*' "$real_backup_files_path/imap/" "$kept/" >>"$LOG_FILE" 2>&1
+			local reply_dir
+			for reply_dir in "$da_conf_dir"/*/email/reply; do
+				[ -d "$reply_dir" ] || continue
+				mkdir -p "$kept/$(basename "$(dirname "$(dirname "$reply_dir")")")"
+				cp -a "$reply_dir" "$kept/$(basename "$(dirname "$(dirname "$reply_dir")")")/autoresponders"
+			done
+			chown -R "$username:$username" "$kept"
+			log "WARNING: the mail server isn't installed, so mailboxes aren't imported; their $(find "$kept" -type f \( -path '*/cur/*' -o -path '*/new/*' \) | wc -l) message(s) are kept in directadmin-mail/<domain>/<user>/Maildir/ in the account's files"
+		else
+			log "WARNING: Skipping email imports due to mailserver not configured."
+		fi
 		return 0
 	fi
 

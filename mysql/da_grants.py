@@ -6,12 +6,15 @@ DirectAdmin writes one <db>.conf per database next to <db>.sql:
     <dbuser>=accesshosts=localhost&alter_priv=Y&...&passwd=%2A<40 hex>&plugin=mysql_native_password&select_priv=Y&...
     db_collation=DEFAULT_CHARACTER_SET_NAME=latin1&...
 
-Usage: da_grants.py <backup dir> <output .sql>
+Usage: da_grants.py <backup dir> <output .sql> [mariadb|mysql|mysql-nohash]
+
+mysql-nohash is for a MySQL server without mysql_native_password: every user gets a random password instead.
 
 Database and user names are kept as they are, so the sites' own configs keep working.
 """
 import os
 import re
+import secrets
 import sys
 from urllib.parse import parse_qsl
 
@@ -35,6 +38,7 @@ def ident(value):
 
 def main():
     backup_dir, out_file = sys.argv[1:3]
+    db_type = sys.argv[3] if len(sys.argv) > 3 else "mariadb"
     lines = []
     users_done = set()
     for conf in sorted(f for f in os.listdir(backup_dir) if f.endswith(".conf")):
@@ -59,11 +63,16 @@ def main():
                 account = quote(user) + "@'%'"
                 if user not in users_done:
                     password_hash = fields.get("passwd", "")
-                    if NATIVE_HASH.match(password_hash):
-                        lines.append("CREATE USER IF NOT EXISTS %s IDENTIFIED BY PASSWORD %s;" % (account, quote(password_hash)))
+                    if NATIVE_HASH.match(password_hash) and db_type != "mysql-nohash":
+                        # MySQL dropped IDENTIFIED BY PASSWORD; it takes the same hash through the mysql_native_password plugin
+                        if db_type == "mysql":
+                            lines.append("CREATE USER IF NOT EXISTS %s IDENTIFIED WITH mysql_native_password AS %s;" % (account, quote(password_hash)))
+                        else:
+                            lines.append("CREATE USER IF NOT EXISTS %s IDENTIFIED BY PASSWORD %s;" % (account, quote(password_hash)))
                     else:
-                        lines.append("-- %s: password hash type not supported, set a new password in OpenPanel" % user)
-                        lines.append("CREATE USER IF NOT EXISTS %s;" % account)
+                        # never a user without a password, it would be reachable from the network
+                        lines.append("-- %s: the old password can't be used on this database server, it got a random one; set a new password in OpenPanel and in the site's config" % user)
+                        lines.append("CREATE USER IF NOT EXISTS %s IDENTIFIED BY %s;" % (account, quote(secrets.token_urlsafe(24))))
                     users_done.add(user)
                 lines.append("GRANT %s ON %s.* TO %s;" % (grant, ident(db), account))
     lines.append("FLUSH PRIVILEGES;")
