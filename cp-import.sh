@@ -174,7 +174,8 @@ panel_db() {
 
 # ======================================================================
 # CHECK BACKUP FILE NAME AND DETERMINE SIZE NEEDED FOR RESTORE
-# DirectAdmin names backups <usertype>.<creator>.<username>.tar[.gz|.zst]
+# Admin and reseller backups are named <usertype>.<creator>.<username>.tar[.gz|.zst], the user's own
+# Create Backup page names them backup-<Mon>-<day>-<year>-<n>.tar[.gz|.zst] and the username is only in backup/user.conf
 check_if_valid_da_backup() {
     local backup_location="$1"
     backup_filename=$(basename "$backup_location")
@@ -182,14 +183,22 @@ check_if_valid_da_backup() {
     ARCHIVE_SIZE=$(stat -c%s "$backup_location")
     multiplier=3
 
-    if [[ ! "$backup_filename" =~ ^(user|reseller|admin)\.([^.]+)\.([^.]+)\.tar(\.gz|\.zst)?$ ]]; then
-        log "FATAL ERROR: Unrecognized backup file name: $backup_filename (expected <user|reseller|admin>.<creator>.<username>.tar.zst, .tar.gz or .tar)"
+    local extension
+    if [[ "$backup_filename" =~ ^(user|reseller|admin)\.([^.]+)\.([^.]+)\.tar(\.gz|\.zst)?$ ]]; then
+        da_usertype="${BASH_REMATCH[1]}"
+        da_username="${BASH_REMATCH[3]}"
+        extension="${BASH_REMATCH[4]}"
+    elif [[ "$backup_filename" =~ ^backup-.+\.tar(\.gz|\.zst)?$ ]]; then
+        log "Identified a backup from DirectAdmin's user-level Create Backup page, the username is read from the backup"
+        da_usertype=""
+        da_username=""
+        extension="${BASH_REMATCH[1]}"
+    else
+        log "FATAL ERROR: Unrecognized backup file name: $backup_filename (expected <user|reseller|admin>.<creator>.<username>.tar.zst or backup-<date>.tar.zst, also .tar.gz or .tar)"
         exit 1
     fi
-    da_usertype="${BASH_REMATCH[1]}"
-    da_username="${BASH_REMATCH[3]}"
 
-    case "${BASH_REMATCH[4]}" in
+    case "$extension" in
         .zst) log "Identified zstd-compressed DirectAdmin backup"; compression=zstd ;;
         .gz)  log "Identified gzipped DirectAdmin backup"; compression=gzip ;;
         *)    log "Identified uncompressed DirectAdmin backup"; compression=none; multiplier=2 ;;
@@ -301,6 +310,18 @@ extract_da_backup() {
     real_backup_files_path="$backup_dir"
     da_conf_dir="$real_backup_files_path/backup"
     [ -f "$da_conf_dir/user.conf" ] || { log "FATAL ERROR: backup/user.conf is missing, this doesn't look like a DirectAdmin backup"; cleanup; exit 1; }
+
+    # the user's own backups don't have the username in the file name
+    local conf_username
+    conf_username=$(grep -m1 '^username=' "$da_conf_dir/user.conf" | cut -d= -f2)
+    [ -z "$da_usertype" ] && da_usertype=$(grep -m1 '^usertype=' "$da_conf_dir/user.conf" | cut -d= -f2)
+    if [ -z "$da_username" ]; then
+        [[ "$conf_username" =~ ^[a-z0-9_-]+$ ]] || { log "FATAL ERROR: backup/user.conf has no usable username"; cleanup; exit 1; }
+        da_username="$conf_username"
+        check_if_user_exists
+    elif [ -n "$conf_username" ] && [ "$conf_username" != "$da_username" ]; then
+        log "WARNING: the file name says user $da_username but backup/user.conf says $conf_username, using $da_username"
+    fi
 }
 
 get_mysql_type_cnf_and_socket() {
@@ -376,6 +397,8 @@ check_if_user_exists(){
 
     local forbidden="/etc/openpanel/openadmin/config/forbidden_usernames.txt"
     if [ -f "$forbidden" ] && grep -qxF "$username" "$forbidden"; then
+        # user-level backups are checked after extracting, so remove the extracted files too
+        [ -n "$backup_dir" ] && rm -rf "$backup_dir"
         log "FATAL ERROR: '$username' isn't allowed as an OpenPanel username, run the import again with --username=<new_username>"
         exit 1
     fi
@@ -384,6 +407,7 @@ check_if_user_exists(){
 	existing_user=$(opencli user-list --json | jq -r '.data[] | select(.username == "'"$username"'") | .id')
 
 	if [ -n "$existing_user" ]; then
+        [ -n "$backup_dir" ] && rm -rf "$backup_dir"
         log "FATAL ERROR: $username already exists."
         exit 1
 	fi
@@ -1256,7 +1280,9 @@ main() {
     # STEP 1. PRE-RUN CHECKS
     check_if_valid_da_backup "$backup_location"                                # is it?
     check_if_disk_available                                                    # calculate du needed for extraction
-    check_if_user_exists                                                       # make sure we dont overwrite user!
+    if [ -n "$da_username" ]; then
+        check_if_user_exists                                                   # make sure we dont overwrite user! (user-level backups check after extracting)
+    fi
     validate_plan_exists                                                       # check if provided plan exists
     install_dependencies                                                       # install commands we will use for this script
     get_server_ipv4                                                            # used in dns zones
