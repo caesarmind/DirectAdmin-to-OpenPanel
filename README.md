@@ -1,0 +1,68 @@
+# DirectAdmin 2 OpenPanel account import
+Import a DirectAdmin account backup to OpenPanel
+
+## Features
+
+Currently supported for import:
+```
+├─ DOMAINS:
+│  ├─ Main domain, other domains, subdomains and alias pointers
+│  ├─ DNS zones
+│  └─ SSL certificates
+├─ WEBSITES:
+│  └─ WordPress installations
+├─ DATABASES:
+│    └─ MySQL databases, users with their passwords, and grants
+├─ EMAILS:
+│    ├─ Mailboxes with the same passwords and their messages
+│    ├─ Quotas
+│    └─ Forwarders and catch-all addresses
+├─ PHP:
+│    └─ Per-domain PHP versions, with --php-versions
+├─ FTP:
+│    └─ FTP accounts with their passwords and paths
+├─ FILES
+├─ CRONS
+└─ ACCOUNT
+    ├─ Account Password
+    ├─ Creation date
+    └─ Locale (Language)
+```
+
+Not imported: redirect pointers (OpenPanel has no command for redirects, the log names them), autoresponders and vacation messages (OpenPanel has none, autoresponder texts are saved in `directadmin-autoresponders/` in the account's files), mailing lists, Roundcube data and DirectAdmin's own settings like packages, tickets and login keys.
+
+## Usage
+
+Make a backup in DirectAdmin (Admin Backup/Transfer, or Reseller Backup), copy the file to the OpenPanel server and run, as root:
+
+```
+git clone --branch podman https://github.com/stefanpejcic/DirectAdmin-to-OpenPanel
+```
+
+```
+bash DirectAdmin-to-OpenPanel/cp-import.sh --backup-location=/path/to/user.admin.bob.tar.zst --plan-name='Standard plan'
+```
+
+DirectAdmin names its backups `<user|reseller|admin>.<creator>.<username>.tar.zst` (or `.tar.gz`, `.tar` with other `backup_gzip` settings), and the username comes from that name, so keep it as DirectAdmin wrote it. A reseller's backup holds only the reseller's own account; each of its users is a separate file.
+
+## Parameters
+
+- `--backup-location=` Path to the DirectAdmin backup file
+- `--plan-name=`       Name of the hosting plan in OpenPanel
+- `--username=`        Import under another username. Needed when the DirectAdmin one isn't allowed in OpenPanel, `admin` for example.
+- `--php-versions=`    The old server's PHP versions in DirectAdmin's order, like `--php-versions=8.3,7.4` for `php1_release=8.3` and `php2_release=7.4` in its `custombuild/options.conf`. The backup only says which of those a domain used. Without it, the first one is taken from the cron `PATH` when it's there, and the rest use OpenPanel's default PHP.
+- `--reseller=`        Create the account for this OpenPanel reseller
+- `--post-hook=`       Script to run after the import, with the username as its argument
+- `--dry-run`          Extract the archive and show what would be imported, without importing
+
+## Where things go
+
+- `/home/<user>/domains/<domain>/public_html` becomes `/var/www/html/domains/<domain>/public_html`, and the domain's docroot points there. The rest of the old home folder (`backup/home.tar.zst`) is restored next to it, without its `Maildir/`, `.trash/` and `.php/`.
+- Cron commands and FTP folders that used `/home/<user>/` are rewritten to `/var/www/html/`, and DirectAdmin's PHP binaries (`/usr/local/bin/php`, `/usr/local/phpXY/bin/php`) to the container's `php`. Jobs that aren't PHP or MySQL come in disabled so they can be checked first.
+- Databases and their users keep their names, so the sites' own configs keep working. `localhost` grants become `%`, since the sites reach the database container over the network.
+- A catch-all is saved the same way OpenPanel's Catch-all page saves it, so mailboxes and forwarders still get their own mail.
+- Paths inside the sites' own files (`wp-config.php`, `.htaccess`) aren't changed. Check them when a site uses absolute `/home/<user>/` paths, and especially after `--username`.
+
+## Troubleshooting
+
+The import log is in `/var/log/openpanel/admin/imports/`. Its last line is `SUCCESS:` or `FATAL ERROR:`, which is what OpenAdmin shows.
