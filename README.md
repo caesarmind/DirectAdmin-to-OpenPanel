@@ -29,7 +29,7 @@ Currently supported for import:
     └─ Locale (Language)
 ```
 
-Not imported: redirect pointers (OpenPanel has no command for redirects, the log names them), autoresponders and vacation messages (OpenPanel has none, autoresponder texts are saved in `directadmin-autoresponders/` in the account's files), mailing lists, Roundcube data and DirectAdmin's own settings like packages, tickets and login keys.
+Not imported: redirect pointers (OpenPanel has no command for redirects, the log names them), autoresponders and vacation messages (OpenPanel has none, autoresponder texts are saved in `directadmin-autoresponders/`, or `directadmin-mail/` without the mail server, in the account's files), mailing lists, Roundcube data and DirectAdmin's own settings like packages, tickets and login keys.
 
 ## Usage
 
@@ -65,6 +65,34 @@ DirectAdmin names admin and reseller backups `<user|reseller|admin>.<creator>.<u
 - A catch-all is saved the same way OpenPanel's Catch-all page saves it, so mailboxes and forwarders still get their own mail.
 - Without OpenPanel's mail server (it's part of Enterprise), mailboxes aren't created, but their messages are kept in `directadmin-mail/<domain>/<user>/Maildir/` in the account's files, with autoresponder texts in `directadmin-mail/<domain>/autoresponders/`.
 - Paths inside the sites' own files (`wp-config.php`, `.htaccess`) aren't changed. Check them when a site uses absolute `/home/<user>/` paths, and especially after `--username`.
+
+## To do
+
+Tested so far on OpenPanel 2.0.31 (Enterprise, with the mail server), with backups from DirectAdmin 1.714: an admin backup as `.tar.zst`, `.tar.gz` and `.tar`, and a user-level backup, on MariaDB and MySQL accounts, with real logins for MySQL, IMAP and FTP.
+
+OpenAdmin:
+- [ ] Repo at `stefanpejcic/DirectAdmin-to-OpenPanel`, the address OpenAdmin clones
+- [ ] OpenAdmin: DirectAdmin on the Import page (panel lists, form option) and its backup names in the file picker (`<user|reseller|admin>.<creator>.<user>.tar.zst|.tar.gz|.tar` and `backup-*.tar.zst|.tar.gz|.tar`)
+
+Not tested yet:
+- [ ] A reseller backup, and a user's backup made by a reseller (`user.<reseller>.<user>`); the test server's licence allows only one account
+- [ ] A real OpenPanel Community server without the mail server (only simulated so far) and without the DNS server
+- [ ] Older OpenPanel versions with the shell-script opencli (2.0.18 and earlier)
+- [ ] A real customer account: large sites, many mailboxes, WordPress with custom `wp-config.php`
+- [ ] Sending mail through SMTP with an imported mailbox, IMAP over TLS (993), Roundcube
+
+Not imported yet:
+- [ ] Redirect pointers: opencli has no command for redirects (they're listed in the log)
+- [ ] Autoresponders and vacation messages: OpenPanel has none (the texts are kept in the account's files)
+- [ ] Per-mailbox send limits (`email/data/limit/<user>`), mapped to OpenPanel's hourly limits
+- [ ] SpamAssassin settings (`.spamassassin/user_prefs` is restored as a file only)
+- [ ] Mailing lists and Roundcube data (contacts, identities)
+- [ ] The old server's IPv6 address in SPF records; only the IPv4 address is replaced
+- [ ] PHP versions without `--php-versions`: the backup doesn't record them, so only the first one can be guessed
+
+OpenPanel issues the import runs into:
+- [ ] `opencli domains-add` writes a subdomain's records into the parent zone without a trailing dot and with a second SPF record
+- [ ] `opencli user-delete` leaves the account's FTP logins in `/etc/openpanel/ftp/all.users`
 
 ## Troubleshooting
 
