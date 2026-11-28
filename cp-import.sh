@@ -184,7 +184,7 @@ check_if_valid_da_backup() {
     multiplier=3
 
     local extension
-    if [[ "$backup_filename" =~ ^(user|reseller|admin)\.([^.]+)\.([^.]+)\.tar(\.gz|\.zst)?$ ]]; then
+    if [[ "$backup_filename" =~ ^(user|reseller|admin)\.([^.]+)\.([a-z0-9_-]+)\.tar(\.gz|\.zst)?$ ]]; then
         da_usertype="${BASH_REMATCH[1]}"
         da_username="${BASH_REMATCH[3]}"
         extension="${BASH_REMATCH[4]}"
@@ -318,7 +318,8 @@ extract_da_backup() {
     if [ -z "$da_username" ]; then
         [[ "$conf_username" =~ ^[a-z0-9_-]+$ ]] || { log "FATAL ERROR: backup/user.conf has no usable username"; cleanup; exit 1; }
         da_username="$conf_username"
-        check_if_user_exists
+        # with --username the new name was already checked before extracting
+        [ -z "$new_username" ] && check_if_user_exists
     elif [ -n "$conf_username" ] && [ "$conf_username" != "$da_username" ]; then
         log "WARNING: the file name says user $da_username but backup/user.conf says $conf_username, using $da_username"
     fi
@@ -393,7 +394,12 @@ php_for_select() {
 # CHECK USERNAME AVAILABILITY BEFORE STARTING THE IMPORT
 check_if_user_exists(){
     username="${new_username:-$da_username}"
-    log "Username: $username${new_username:+ (DirectAdmin username: $da_username)}"
+    log "Username: $username${new_username:+${da_username:+ (DirectAdmin username: $da_username)}}"
+    if [[ ! "$username" =~ ^[a-z0-9_-]+$ ]]; then
+        [ -n "$backup_dir" ] && rm -rf "$backup_dir"
+        log "FATAL ERROR: '$username' isn't a valid username"
+        exit 1
+    fi
 
     local forbidden="/etc/openpanel/openadmin/config/forbidden_usernames.txt"
     if [ -f "$forbidden" ] && grep -qxF "$username" "$forbidden"; then
@@ -1280,8 +1286,8 @@ main() {
     # STEP 1. PRE-RUN CHECKS
     check_if_valid_da_backup "$backup_location"                                # is it?
     check_if_disk_available                                                    # calculate du needed for extraction
-    if [ -n "$da_username" ]; then
-        check_if_user_exists                                                   # make sure we dont overwrite user! (user-level backups check after extracting)
+    if [ -n "$da_username" ] || [ -n "$new_username" ]; then
+        check_if_user_exists                                                   # make sure we dont overwrite user! (user-level backups without --username check after extracting)
     fi
     validate_plan_exists                                                       # check if provided plan exists
     install_dependencies                                                       # install commands we will use for this script
